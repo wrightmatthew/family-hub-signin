@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Family Hub sign-in</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 17px/1.45 -apple-system, system-ui, sans-serif; margin: 0; padding: 24px;
+         display: flex; justify-content: center; }
+  main { width: 100%; max-width: 380px; margin-top: 8vh; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p { margin: 8px 0 16px; }
+  label { display: block; font-size: 14px; margin: 12px 0 4px; }
+  input { width: 100%; box-sizing: border-box; font: inherit; padding: 10px 12px;
+          border: 1px solid #8888; border-radius: 10px; background: transparent; color: inherit; }
+  button { font: inherit; font-weight: 600; padding: 11px 16px; border-radius: 10px;
+           border: 1px solid #8888; background: transparent; color: inherit; cursor: pointer; }
+  button.primary { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+  button:disabled { opacity: .5; }
+  .row { display: flex; gap: 10px; margin-top: 18px; }
+  .row button { flex: 1; }
+  .note { font-size: 14px; opacity: .75; }
+  .error { color: #d1242f; min-height: 1.4em; font-size: 15px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Family Hub</h1>
+
+  <section id="s-none" hidden>
+    <p>This page signs a parent in to Family Hub when Claude asks to connect.
+       There is nothing to do here on its own.</p>
+  </section>
+
+  <form id="s-login" hidden autocomplete="on">
+    <p>Sign in to let Claude connect to Family Hub.</p>
+    <label for="email">Email</label>
+    <input id="email" type="email" autocomplete="username" required>
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <div class="row"><button class="primary" id="b-login">Sign in</button></div>
+    <p class="error" id="e-login" role="alert"></p>
+  </form>
+
+  <section id="s-consent" hidden>
+    <p><strong id="c-client">An app</strong> is asking to connect to Family Hub
+       as <strong id="c-email">you</strong>.</p>
+    <p class="note">It will be sent back to: <span id="c-redirect"></span></p>
+    <div class="row">
+      <button id="b-deny">Don't allow</button>
+      <button class="primary" id="b-approve">Allow</button>
+    </div>
+    <p class="error" id="e-consent" role="alert"></p>
+  </section>
+
+  <section id="s-done" hidden><p>Returning to Claude…</p></section>
+</main>
+<script>
+// No key lives on this page. Every call goes to the sign-in helper function.
+const API = "https://ifiifddsehzwciyfejno.supabase.co/functions/v1/family-hub-signin";
+const id = new URLSearchParams(location.search).get("authorization_id");
+const $ = (x) => document.getElementById(x);
+const show = (x) => ["s-none", "s-login", "s-consent", "s-done"].forEach((s) => $(s).hidden = s !== x);
+let token = "";
+
+async function call(route, body) {
+  const r = await fetch(`${API}/${route}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return { ok: r.ok, data: await r.json().catch(() => ({})) };
+}
+
+function leave(url) { show("s-done"); location.replace(url); }
+
+$("s-login").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("e-login").textContent = "";
+  $("b-login").disabled = true;
+  try {
+    const r = await call("login", { email: $("email").value, password: $("password").value });
+    if (!r.ok) { $("e-login").textContent = "That email and password didn't work."; return; }
+    token = r.data.access_token;
+    $("password").value = "";
+    const d = await call("details", { authorization_id: id, access_token: token });
+    if (!d.ok) { $("e-login").textContent = "This sign-in request has expired. Start again from Claude."; return; }
+    // Already allowed before: Supabase hands back the return address directly.
+    if (!d.data.authorization_id && d.data.redirect_url) return leave(d.data.redirect_url);
+    $("c-client").textContent = d.data.client_name || "An app";
+    $("c-email").textContent = d.data.email || $("email").value;
+    $("c-redirect").textContent = d.data.redirect_uri || "";
+    show("s-consent");
+  } catch {
+    $("e-login").textContent = "Couldn't reach Family Hub. Try again.";
+  } finally {
+    $("b-login").disabled = false;
+  }
+});
+
+async function decide(action) {
+  $("e-consent").textContent = "";
+  $("b-approve").disabled = $("b-deny").disabled = true;
+  try {
+    const r = await call("decide", { authorization_id: id, access_token: token, action });
+    if (r.ok && r.data.redirect_url) return leave(r.data.redirect_url);
+    $("e-consent").textContent = "That didn't go through. Start again from Claude.";
+  } catch {
+    $("e-consent").textContent = "Couldn't reach Family Hub. Try again.";
+  }
+  $("b-approve").disabled = $("b-deny").disabled = false;
+}
+$("b-approve").addEventListener("click", () => decide("approve"));
+$("b-deny").addEventListener("click", () => decide("deny"));
+
+show(id && /^[A-Za-z0-9_-]{8,128}$/.test(id) ? "s-login" : "s-none");
+</script>
+</body>
+</html>
